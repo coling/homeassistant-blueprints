@@ -1,0 +1,114 @@
+blueprint:
+  name: Motion Activated Night Light/Switch with Override
+  description: Turn a light/switch on after sunset with an override
+  domain: automation
+  input:
+    override_switch:
+      name: Override Switch
+      description: The switch to turn the lights on (at any time)
+      selector:
+        entity:
+          filter:
+            - domain: input_boolean
+    motion_sensor:
+      name: Motion Sensor
+      description: This sensor to trigger the light at night
+      selector:
+        entity:
+          filter:
+            - domain: binary_sensor
+            - device_class: motion
+    no_motion_wait:
+      name: Wait time
+      description: Time to leave the light on after last motion is detected.
+      default: 120
+      selector:
+        number:
+          min: 0
+          max: 3600
+          unit_of_measurement: seconds
+    target_light:
+      name: Light/Switch
+      description: The light (or switch) to keep in sync.
+      selector:
+        target:
+          entity:
+            domain:
+              - light
+              - switch
+    additional_motion_conditions:
+      name: Additional Conditions
+      description: Any additional conditions for motion activation
+      default: []
+      selector:
+        condition:
+
+trigger:
+  - platform: state
+    entity_id:
+      - !input override_switch
+    from: "off"
+    to: "on"
+    id: switch_on
+  - platform: state
+    entity_id:
+      - !input override_switch
+    from: "on"
+    to: "off"
+    id: switch_off
+  - platform: state
+    entity_id:
+      - !input motion_sensor
+    from: "off"
+    to: "on"
+    id: motion
+condition: []
+action:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id:
+              - switch_on
+        sequence:
+          - action: switch.turn_on
+            target: !input target_light
+          - action: light.turn_on
+            target: !input target_light
+      - conditions:
+          - condition: trigger
+            id:
+              - switch_off
+        sequence:
+          - action: switch.turn_off
+            target: !input target_light
+          - action: light.turn_off
+            target: !input target_light
+      - conditions:
+          - condition: trigger
+            id:
+              - motion
+          - condition: sun
+            before: sunrise
+            after: sunset
+          - condition: state
+            entity_id: !input override_switch
+            state: "off"
+          - condition: !input additional_motion_conditions
+        sequence:
+          - action: switch.turn_on
+            target: !input target_light
+          - action: light.turn_on
+            target: !input target_light
+          - wait_for_trigger:
+              - platform: state
+                entity_id:
+                  - !input motion_sensor
+                to: "off"
+            continue_on_timeout: false
+          - delay: !input no_motion_wait
+          - action: switch.turn_off
+            target: !input target_light
+          - action: light.turn_off
+            target: !input target_light
+mode: restart
+
