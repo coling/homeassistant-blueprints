@@ -1,7 +1,21 @@
 blueprint:
   name: Motion Activated Night Light/Switch with Override
-  description: Turn a light/switch on after sunset with an override
+  description: >-
+    Turn a light/switch on when motion is detected after sunset, and off again once
+    the motion sensor has been clear for the wait time. The override switch keeps it
+    on at any time.
+
+    Every run is a single quick action (no long waits), so a later trigger can never
+    cancel a pending turn-off: the light always goes off once motion has been clear
+    for the wait time, including after the time window ends.
+
+    Cameras often report "motion" when the light they're looking at switches off.
+    Set a re-trigger cooldown to ignore motion for a few seconds after this
+    automation has acted, so the light doesn't switch itself straight back on.
   domain: automation
+  source_url: https://github.com/coling/homeassistant-blueprints/blob/main/nighttime_motion_light_with_override.yaml
+  homeassistant:
+    min_version: "2026.7.0"
   input:
     override_switch:
       name: Override Switch
@@ -20,7 +34,9 @@ blueprint:
             - device_class: motion
     no_motion_wait:
       name: Wait time
-      description: Time to leave the light on after last motion is detected.
+      description: >-
+        Time to leave the light on after the motion sensor clears. Motion during this
+        time restarts the countdown.
       default: 120
       selector:
         number:
@@ -38,77 +54,103 @@ blueprint:
               - switch
     additional_motion_conditions:
       name: Additional Conditions
-      description: Any additional conditions for motion activation
+      description: >-
+        Any additional conditions for motion activation (e.g. a time window). They only
+        gate turning on; the light still turns off after the wait time.
       default: []
       selector:
         condition:
+    retrigger_cooldown:
+      name: Re-trigger cooldown
+      description: >-
+        Ignore motion for this long after the automation last acted (e.g. turned the
+        light off). Stops a camera's motion detection, which reacts to the light
+        changing, from switching the light straight back on. 0 disables it.
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 120
+          unit_of_measurement: seconds
 
-trigger:
-  - platform: state
-    entity_id:
-      - !input override_switch
+mode: queued
+max: 10
+max_exceeded: silent
+
+variables:
+  retrigger_cooldown: !input retrigger_cooldown
+
+triggers:
+  - trigger: state
+    entity_id: !input override_switch
     from: "off"
     to: "on"
     id: switch_on
-  - platform: state
-    entity_id:
-      - !input override_switch
+  - trigger: state
+    entity_id: !input override_switch
     from: "on"
     to: "off"
     id: switch_off
-  - platform: state
-    entity_id:
-      - !input motion_sensor
-    from: "off"
-    to: "on"
+  - trigger: motion.detected
+    target:
+      entity_id: !input motion_sensor
     id: motion
-condition: []
-action:
+  # No `from:`, so on -> unavailable -> off still counts. Motion coming back cancels
+  # this timer, and it starts again when motion next clears.
+  - trigger: state
+    entity_id: !input motion_sensor
+    to: "off"
+    for:
+      seconds: !input no_motion_wait
+    id: motion_cleared
+  - trigger: homeassistant
+    event: start
+    id: ha_start
+
+# Only qualifying triggers start a run (so last_triggered marks the last real action).
+conditions:
+  - or:
+      - condition: trigger
+        id:
+          - switch_on
+          - switch_off
+      - and:
+          - condition: trigger
+            id:
+              - motion_cleared
+              - ha_start
+          - condition: state
+            entity_id: !input override_switch
+            state: "off"
+      - and:
+          - condition: trigger
+            id: motion
+          - condition: sun
+            after: sunset
+            before: sunrise
+          - condition: state
+            entity_id: !input override_switch
+            state: "off"
+          - condition: !input additional_motion_conditions
+          - condition: template
+            value_template: >-
+              {{ now().timestamp() - as_timestamp(this.attributes.last_triggered, 0)
+                 >= retrigger_cooldown | int(0) }}
+
+actions:
   - choose:
       - conditions:
           - condition: trigger
             id:
               - switch_on
-        sequence:
-          - action: switch.turn_on
-            target: !input target_light
-          - action: light.turn_on
-            target: !input target_light
-      - conditions:
-          - condition: trigger
-            id:
-              - switch_off
-        sequence:
-          - action: switch.turn_off
-            target: !input target_light
-          - action: light.turn_off
-            target: !input target_light
-      - conditions:
-          - condition: trigger
-            id:
               - motion
-          - condition: sun
-            before: sunrise
-            after: sunset
-          - condition: state
-            entity_id: !input override_switch
-            state: "off"
-          - condition: !input additional_motion_conditions
         sequence:
           - action: switch.turn_on
             target: !input target_light
           - action: light.turn_on
             target: !input target_light
-          - wait_for_trigger:
-              - platform: state
-                entity_id:
-                  - !input motion_sensor
-                to: "off"
-            continue_on_timeout: false
-          - delay: !input no_motion_wait
-          - action: switch.turn_off
-            target: !input target_light
-          - action: light.turn_off
-            target: !input target_light
-mode: restart
-
+    default:
+      - action: switch.turn_off
+        target: !input target_light
+      - action: light.turn_off
+        target: !input target_light
