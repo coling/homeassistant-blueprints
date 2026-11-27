@@ -10,8 +10,10 @@ blueprint:
     for the wait time, including after the time window ends.
 
     Cameras often report "motion" when the light they're looking at switches off.
-    Set a re-trigger cooldown to ignore motion for a few seconds after this
-    automation has acted, so the light doesn't switch itself straight back on.
+    Set a re-trigger cooldown to ignore motion for a few seconds after the light
+    last changed, so the light doesn't switch itself straight back on. If motion is
+    still being reported when the cooldown ends (someone walked up just as the light
+    went off), the light comes back on then.
   domain: automation
   source_url: https://github.com/coling/homeassistant-blueprints/blob/main/nighttime_motion_light_with_override.yaml
   homeassistant:
@@ -63,9 +65,10 @@ blueprint:
     retrigger_cooldown:
       name: Re-trigger cooldown
       description: >-
-        Ignore motion for this long after the automation last acted (e.g. turned the
-        light off). Stops a camera's motion detection, which reacts to the light
-        changing, from switching the light straight back on. 0 disables it.
+        Ignore new motion for this long after the light last switched on or off. Stops
+        a camera's motion detection, which reacts to the light changing, from
+        switching the light straight back on. Keep it short: real motion inside this
+        window is missed unless it is still going when the window ends. 0 disables it.
       default: 0
       selector:
         number:
@@ -79,6 +82,22 @@ max_exceeded: silent
 
 variables:
   retrigger_cooldown: !input retrigger_cooldown
+  target_light: !input target_light
+  # The light/switch entities the target covers (entities, devices, areas, floors, labels).
+  target_entities: >-
+    {% set ns = namespace(e=[]) %}
+    {% for key in ['entity_id', 'device_id', 'area_id', 'floor_id', 'label_id'] %}
+      {% set v = target_light.get(key, []) %}
+      {% for i in ([v] if v is string else v) %}
+        {% if key == 'entity_id' %}{% set ns.e = ns.e + [i] %}
+        {% elif key == 'device_id' %}{% set ns.e = ns.e + device_entities(i) %}
+        {% elif key == 'area_id' %}{% set ns.e = ns.e + area_entities(i) %}
+        {% elif key == 'floor_id' %}{% for a in floor_areas(i) %}{% set ns.e = ns.e + area_entities(a) %}{% endfor %}
+        {% elif key == 'label_id' %}{% set ns.e = ns.e + label_entities(i) %}
+        {% endif %}
+      {% endfor %}
+    {% endfor %}
+    {{ ns.e | select('match', '^(light|switch)\\.') | unique | list }}
 
 triggers:
   - trigger: state
@@ -95,6 +114,13 @@ triggers:
     target:
       entity_id: !input motion_sensor
     id: motion
+  # Motion that started during the cooldown and is still going when it ends.
+  - trigger: state
+    entity_id: !input motion_sensor
+    to: "on"
+    for:
+      seconds: !input retrigger_cooldown
+    id: motion
   # No `from:`, so on -> unavailable -> off still counts. Motion coming back cancels
   # this timer, and it starts again when motion next clears.
   - trigger: state
@@ -106,8 +132,11 @@ triggers:
   - trigger: homeassistant
     event: start
     id: ha_start
+  # A reload (including saving this blueprint) drops a pending motion_cleared timer.
+  - trigger: event
+    event_type: automation_reloaded
+    id: reload
 
-# Only qualifying triggers start a run (so last_triggered marks the last real action).
 conditions:
   - or:
       - condition: trigger
@@ -116,12 +145,24 @@ conditions:
           - switch_off
       - and:
           - condition: trigger
-            id:
-              - motion_cleared
-              - ha_start
+            id: ha_start
           - condition: state
             entity_id: !input override_switch
             state: "off"
+      # Skip when everything is already off, to keep the traces useful.
+      - and:
+          - condition: trigger
+            id:
+              - motion_cleared
+              - reload
+          - condition: state
+            entity_id: !input override_switch
+            state: "off"
+          - condition: state
+            entity_id: !input motion_sensor
+            state: "off"
+          - condition: template
+            value_template: "{{ expand(target_entities) | selectattr('state', 'eq', 'on') | list | count > 0 }}"
       - and:
           - condition: trigger
             id: motion
@@ -132,9 +173,14 @@ conditions:
             entity_id: !input override_switch
             state: "off"
           - condition: !input additional_motion_conditions
+          # Measured from the light's own last change, not this automation's last
+          # run: a run that changes nothing (e.g. an off when already off) must not
+          # restart the cooldown.
           - condition: template
             value_template: >-
-              {{ now().timestamp() - as_timestamp(this.attributes.last_triggered, 0)
+              {% set changed = expand(target_entities) | map(attribute='last_changed')
+                 | map('as_timestamp') | list %}
+              {{ now().timestamp() - (changed | max if changed else 0)
                  >= retrigger_cooldown | int(0) }}
 
 actions:
