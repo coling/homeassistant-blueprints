@@ -37,9 +37,10 @@ blueprint:
     door_sensors:
       name: Door sensors (optional)
       description: >-
-        Doors next to the light. Opening one turns the light on (with the same sun,
-        override and additional conditions as motion, but no re-trigger cooldown).
-        Opening or closing a door restarts the wait time.
+        Doors next to the light. Opening one turns the light on between sunset and
+        sunrise (unless the override is on). The additional conditions and re-trigger
+        cooldown only apply to motion, so a door works at any time of night. Opening or
+        closing a door restarts the wait time.
       default: []
       selector:
         entity:
@@ -76,7 +77,8 @@ blueprint:
       name: Additional Conditions
       description: >-
         Any additional conditions for motion activation (e.g. a time window). They only
-        gate turning on; the light still turns off after the wait time.
+        gate motion turning the light on, not doors; the light still turns off after the
+        wait time.
       default: []
       selector:
         condition:
@@ -243,6 +245,7 @@ conditions:
                 state: "on"
           - condition: template
             value_template: "{{ expand(target_entities) | selectattr('state', 'eq', 'on') | list | count > 0 }}"
+      # A door is a deliberate action, so it ignores the motion-only conditions.
       - and:
           - condition: trigger
             id: door_opened
@@ -252,7 +255,6 @@ conditions:
           - condition: state
             entity_id: !input override_switch
             state: "off"
-          - condition: !input additional_motion_conditions
       - and:
           - condition: trigger
             id: motion
