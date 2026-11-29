@@ -1,8 +1,9 @@
 blueprint:
   name: Motion Activated Night Light/Switch with Override
   description: >-
-    Turn a light/switch on when motion is detected (or an optional door opens) after
-    sunset, and off again once motion and the doors have been quiet for the wait time.
+    Turn a light/switch on when motion is detected (or an optional door opens, or
+    someone arrives home) after sunset, and off again once motion, the doors and
+    arrivals have been quiet for their wait times.
     The override switch keeps it on at any time.
 
     Every run is a single quick action (no long waits), so a later trigger can never
@@ -52,6 +53,42 @@ blueprint:
                 - garage_door
                 - opening
                 - window
+    arrival_people:
+      name: Arriving people (optional)
+      description: >-
+        People whose arrival lights the way in. When one of them enters the arrival
+        zone between sunset and sunrise (unless the override is on), the light comes on
+        and stays on for the arrival wait time, or longer if there is motion. Like a
+        door, this ignores the additional conditions and the re-trigger cooldown. Needs
+        a person with a GPS tracker (e.g. the companion app).
+      default: []
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: person
+    arrival_zone:
+      name: Arrival zone
+      description: >-
+        The zone that counts as arriving. Home is often too small to give any warning
+        when driving; a larger zone around home (e.g. 1 km) turns the light on before
+        you get there.
+      default: zone.home
+      selector:
+        entity:
+          filter:
+            - domain: zone
+    arrival_wait:
+      name: Arrival wait time
+      description: >-
+        How long the light stays on after someone arrives, so it is still on when they
+        reach the door from the edge of the arrival zone. Motion keeps it on for longer.
+      default: 300
+      selector:
+        number:
+          min: 0
+          max: 3600
+          unit_of_measurement: seconds
     no_motion_wait:
       name: Wait time
       description: >-
@@ -104,6 +141,9 @@ variables:
   retrigger_cooldown: !input retrigger_cooldown
   no_motion_wait: !input no_motion_wait
   door_sensors: !input door_sensors
+  arrival_people: !input arrival_people
+  arrival_zone: !input arrival_zone
+  arrival_wait: !input arrival_wait
   target_light: !input target_light
   # The light/switch entities the target covers (entities, devices, areas, floors, labels).
   target_entities: >-
@@ -148,6 +188,11 @@ triggers:
     from: "off"
     to: "on"
     id: door_opened
+  - trigger: zone
+    entity_id: !input arrival_people
+    zone: !input arrival_zone
+    event: enter
+    id: arrived
   # "Quiet for the wait time" triggers. Each one only turns the light off if all the
   # others are quiet too (see conditions), so whichever goes quiet last wins.
   # No `from:`, so on -> unavailable -> off still counts. Motion coming back cancels
@@ -181,6 +226,14 @@ triggers:
     for:
       seconds: !input no_motion_wait
     id: cleared
+  # A person's zone changing (arriving, or moving on into home) restarts the arrival
+  # wait. `to: null` ignores GPS-only attribute updates.
+  - trigger: state
+    entity_id: !input arrival_people
+    to: null
+    for:
+      seconds: !input arrival_wait
+    id: cleared
   - trigger: homeassistant
     event: start
     id: ha_start
@@ -201,7 +254,7 @@ conditions:
           - condition: state
             entity_id: !input override_switch
             state: "off"
-      # Off once motion and every door have been quiet for the wait time. Skipped
+      # Off once motion, every door and arrivals have been quiet. Skipped
       # when everything is already off, to keep the traces useful.
       - and:
           - condition: trigger
@@ -233,6 +286,15 @@ conditions:
               {{ expand(door_sensors) | map(attribute='last_changed')
                  | select('gt', now() - timedelta(seconds=[no_motion_wait | int(0) - 1, 0] | max))
                  | list | count == 0 }}
+          # Nobody in the arrival zone arrived (or moved within it) within the
+          # arrival wait. People who have left don't hold the light on.
+          - condition: template
+            value_template: >-
+              {% set in_zone = state_attr(arrival_zone, 'persons') or [] %}
+              {{ expand(arrival_people) | selectattr('entity_id', 'in', in_zone)
+                 | map(attribute='last_changed')
+                 | select('gt', now() - timedelta(seconds=[arrival_wait | int(0) - 1, 0] | max))
+                 | list | count == 0 }}
       - and:
           - condition: trigger
             id: reload
@@ -245,6 +307,21 @@ conditions:
                 state: "on"
           - condition: template
             value_template: "{{ expand(target_entities) | selectattr('state', 'eq', 'on') | list | count > 0 }}"
+      # Arriving is deliberate too. A tracker coming back after a restart (from
+      # unknown/unavailable) isn't an arrival.
+      - and:
+          - condition: trigger
+            id: arrived
+          - condition: template
+            value_template: >-
+              {{ trigger.from_state is not none
+                 and trigger.from_state.state not in ['unknown', 'unavailable'] }}
+          - condition: sun
+            after: sunset
+            before: sunrise
+          - condition: state
+            entity_id: !input override_switch
+            state: "off"
       # A door is a deliberate action, so it ignores the motion-only conditions.
       - and:
           - condition: trigger
@@ -283,6 +360,7 @@ actions:
               - switch_on
               - motion
               - door_opened
+              - arrived
         sequence:
           - action: switch.turn_on
             target: !input target_light
