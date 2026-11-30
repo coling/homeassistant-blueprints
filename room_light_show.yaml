@@ -11,7 +11,8 @@ blueprint:
     (any other option plays as Party). Picking a style starts it, picking another
     switches straight over, and picking Off (or the show running for its full length)
     puts the lights back to normal, or off if they were off when the show started.
-    Turning the lights off during a show ends it and leaves them off.
+    Turning the lights off during a show ends it and leaves them off. An optional
+    "back to normal" button stops any show and puts the room back to normal.
 
 
     "Normal" is best stored: give it an input_text and a "save" input_button, set the
@@ -19,6 +20,12 @@ blueprint:
     colour and brightness, sent to the whole group at once. Without one, the show
     puts each bulb back how Home Assistant last saw it, which is only as good as what
     the bulbs report.
+
+
+    Zigbee2MQTT bulbs (optional, give the base topic): switching the bulbs off and on
+    at the wall during a show ends it, as the bulbs rejoining is seen. For Tuya colour
+    bulbs, saving the normal light can also make it the bulbs' own power-on colour, so
+    they come back on in it after a power cut rather than in the show's last colours.
 
 
     The lights come from a Zigbee2MQTT (or other) light group's members, so adding or
@@ -76,6 +83,35 @@ blueprint:
         entity:
           filter:
             - domain: input_button
+    reset_button:
+      name: Back to normal button (optional)
+      description: >-
+        An input_button. Pressing it stops any show and puts the lights back to normal
+        (or to how they were before the last show, when there is no normal light).
+      default: []
+      selector:
+        entity:
+          filter:
+            - domain: input_button
+    z2m_base_topic:
+      name: Zigbee2MQTT base topic (optional)
+      description: >-
+        For bulbs in Zigbee2MQTT, its MQTT base topic (e.g. zigbee2mqtt). A bulb
+        rejoining the network (it was switched off and on at the wall) then ends a
+        running show. Leave empty for other bulbs.
+      default: ""
+      selector:
+        text:
+    tuya_power_on:
+      name: Make the normal light the bulbs' power-on colour (Tuya)
+      description: >-
+        For Tuya colour bulbs in Zigbee2MQTT (needs the base topic): saving the normal
+        light also stores it in each bulb as its power-on colour and brightness, so the
+        bulbs come back on in it after a power cut. Takes the place of the bulbs' "color
+        power on behavior" setting.
+      default: false
+      selector:
+        boolean:
     fallback_kelvin:
       name: Fallback white
       description: >-
@@ -92,7 +128,12 @@ blueprint:
 mode: restart
 max_exceeded: silent
 
+trigger_variables:
+  z2m_topic: !input z2m_base_topic
+
 variables:
+  z2m_base: !input z2m_base_topic
+  tuya_power_on: !input tuya_power_on
   show_select: !input show_select
   light_group: !input light_group
   duration: !input duration
@@ -118,6 +159,17 @@ variables:
     {{ expand(state_attr(light_group, 'group_entities') or [light_group])
        | rejectattr('state', 'in', ['unavailable', 'unknown'])
        | map(attribute='entity_id') | sort | list }}
+  # The bulbs' Zigbee IEEE addresses, from their Zigbee2MQTT device identifiers.
+  ieees: >-
+    {% set ns = namespace(l=[]) %}
+    {% for b in bulbs %}
+      {% for i in device_attr(device_id(b), 'identifiers') or [] %}
+        {% if i[1] is string and i[1].startswith('zigbee2mqtt_') %}
+          {% set ns.l = ns.l + [i[1][12:]] %}
+        {% endif %}
+      {% endfor %}
+    {% endfor %}
+    {{ ns.l }}
   # hue/sat/bri are [min, max] ranges picked at random per bulb per step; Rainbow's
   # hue is worked out instead. Times are in seconds.
   styles:
@@ -149,6 +201,18 @@ triggers:
       - unknown
       - unavailable
     id: save
+  - trigger: state
+    entity_id: !input reset_button
+    not_to:
+      - unknown
+      - unavailable
+    id: reset
+  # A bulb announcing itself has just been powered on (or rejoined).
+  - trigger: mqtt
+    topic: "{{ z2m_topic ~ '/bridge/event' }}"
+    value_template: "{{ value_json.type if value_json is defined else '' }}"
+    payload: device_announce
+    id: announce
   # Turning the lights off during a show ends it, rather than the next step turning
   # them straight back on.
   - trigger: state
@@ -173,12 +237,29 @@ conditions:
           - condition: state
             entity_id: !input show_select
             state: "Off"
+  # Only one of this room's bulbs being powered on during a show ends it.
+  - or:
+      - not:
+          - condition: trigger
+            id: announce
+      - and:
+          - not:
+              - condition: state
+                entity_id: !input show_select
+                state: "Off"
+          - condition: template
+            value_template: >-
+              {{ z2m_base != '' and (trigger.payload_json.data.ieee_address
+                 | default('')) in ieees }}
 
 actions:
   - choose:
       - conditions:
           - condition: trigger
-            id: tidy
+            id:
+              - tidy
+              - reset
+              - announce
           - not:
               - condition: state
                 entity_id: !input show_select
@@ -191,9 +272,12 @@ actions:
             data:
               option: "Off"
 
+      # Stopped (or "back to normal" with no show playing).
       - conditions:
           - condition: trigger
-            id: changed
+            id:
+              - changed
+              - reset
           - condition: state
             entity_id: !input show_select
             state: "Off"
@@ -282,6 +366,39 @@ actions:
                     {% else %}
                       {{ {'brightness': b, 'xy_color': state_attr(light_group, 'xy_color') | list} | to_json }}
                     {% endif %}
+              # Tuya's power-on command (0xF9): mode 2 ("custom") then hue (0-360),
+              # saturation, colour brightness, white brightness and colour temperature
+              # (0-1000, warm to cool), each 2 bytes, big-endian. A colour has no white
+              # values and a white no colour ones.
+              - if:
+                  - condition: template
+                    value_template: "{{ tuya_power_on and z2m_base != '' }}"
+                then:
+                  - variables:
+                      power_on: >-
+                        {% set b = [10, (state_attr(light_group, 'brightness') * 1000 / 255) | round(0) | int] | max %}
+                        {% if state_attr(light_group, 'color_mode') == 'color_temp' %}
+                          {% set lo = 1000000 / (state_attr(light_group, 'min_color_temp_kelvin') | int(2000)) %}
+                          {% set hi = 1000000 / (state_attr(light_group, 'max_color_temp_kelvin') | int(6500)) %}
+                          {% set k = 1000000 / (state_attr(light_group, 'color_temp_kelvin') | int(2700)) %}
+                          {% set t = ((lo - k) / (lo - hi) * 1000) | round(0) | int %}
+                          {% set v = [0, 0, 0, b, [0, [t, 1000] | min] | max] %}
+                        {% else %}
+                          {% set hs = state_attr(light_group, 'hs_color') or [0, 0] %}
+                          {% set v = [hs[0] | round(0) | int, (hs[1] * 10) | round(0) | int, b, 0, 0] %}
+                        {% endif %}
+                        {% set ns = namespace(d=[]) %}
+                        {% for x in v %}{% set ns.d = ns.d + [x // 256, x % 256] %}{% endfor %}
+                        {{ ns.d }}
+                  - repeat:
+                      for_each: "{{ ieees }}"
+                      sequence:
+                        - action: mqtt.publish
+                          data:
+                            topic: "{{ z2m_base }}/{{ repeat.item }}/set"
+                            payload: >-
+                              {{ {'command': {'cluster': 'lightingColorCtrl', 'command': 'tuyaOnStartUp',
+                                  'payload': {'mode': 512, 'data': power_on}}} | to_json }}
 
       - conditions:
           - condition: trigger
