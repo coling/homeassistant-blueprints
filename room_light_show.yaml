@@ -11,6 +11,7 @@ blueprint:
     (any other option plays as Party). Picking a style starts it, picking another
     switches straight over, and picking Off (or the show running for its full length)
     puts the lights back to normal, or off if they were off when the show started.
+    Turning the lights off during a show ends it and leaves them off.
 
 
     "Normal" is best stored: give it an input_text and a "save" input_button, set the
@@ -148,9 +149,15 @@ triggers:
       - unknown
       - unavailable
     id: save
+  # Turning the lights off during a show ends it, rather than the next step turning
+  # them straight back on.
+  - trigger: state
+    entity_id: !input light_group
+    to: "off"
+    id: lights_off
 
-# Saving during a show would store a show colour (and restart, so stop, the show).
 conditions:
+  # Saving during a show would store a show colour (and restart, so stop, the show).
   - or:
       - not:
           - condition: trigger
@@ -158,6 +165,14 @@ conditions:
       - condition: state
         entity_id: !input show_select
         state: "Off"
+  - or:
+      - not:
+          - condition: trigger
+            id: lights_off
+      - not:
+          - condition: state
+            entity_id: !input show_select
+            state: "Off"
 
 actions:
   - choose:
@@ -230,6 +245,21 @@ actions:
               - action: scene.delete
                 target:
                   entity_id: "scene.{{ was_off_id }}"
+
+      # Mark the room as off, so the stop leaves it off.
+      - conditions:
+          - condition: trigger
+            id: lights_off
+        sequence:
+          - action: scene.create
+            data:
+              scene_id: "{{ was_off_id }}"
+              snapshot_entities: "{{ [light_group] }}"
+          - action: input_select.select_option
+            target:
+              entity_id: !input show_select
+            data:
+              option: "Off"
 
       - conditions:
           - condition: trigger
