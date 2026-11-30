@@ -1,0 +1,196 @@
+blueprint:
+  name: Room Light Show
+  description: >-
+    A colourful light show for a room's colour bulbs, picked from a dropdown
+    (input_select) so it is easy to drive from a dashboard, a voice assistant or an
+    automation. Every bulb changes colour on its own, on a loop, and the room goes back
+    to exactly how it was when the show stops.
+
+
+    Create an input_select with the options **Off, Party, Rainbow, Ocean and Fire**
+    (any other option plays as Party). Picking a style starts it, picking another
+    switches straight over, and picking Off (or the show running for its full length)
+    puts the lights back how they were before the show, including off if they were off.
+
+
+    The lights come from a Zigbee2MQTT (or other) light group's members, so adding or
+    replacing a bulb in the group needs no change here. Bulbs that are unavailable are
+    skipped. A single light also works.
+  domain: automation
+  source_url: https://github.com/coling/homeassistant-blueprints/blob/main/room_light_show.yaml
+  homeassistant:
+    min_version: "2026.7.0"
+  input:
+    show_select:
+      name: Light show selector
+      description: >-
+        An input_select with the options Off, Party, Rainbow, Ocean and Fire. Don't
+        give it an initial value, so a show that was running when Home Assistant
+        restarted can be tidied up.
+      selector:
+        entity:
+          filter:
+            - domain: input_select
+    light_group:
+      name: Lights
+      description: >-
+        The room's light group (its members are used one by one), or a single light.
+      selector:
+        entity:
+          filter:
+            - domain: light
+    duration:
+      name: Show length
+      description: How long a show runs before the room goes back to normal.
+      default: 15
+      selector:
+        number:
+          min: 1
+          max: 120
+          unit_of_measurement: minutes
+    fallback_kelvin:
+      name: Fallback white
+      description: >-
+        Only used if the lights' earlier state was lost (Home Assistant restarted during
+        a show): the colour temperature the room goes back to.
+      default: 2700
+      selector:
+        color_temp:
+          unit: kelvin
+          min: 2000
+          max: 6500
+
+mode: restart
+max_exceeded: silent
+
+variables:
+  show_select: !input show_select
+  light_group: !input light_group
+  duration: !input duration
+  fallback_kelvin: !input fallback_kelvin
+  # Where the room's state is saved while a show runs.
+  scene_id: "{{ show_select.split('.')[1] }}_before_show"
+  bulbs: >-
+    {{ expand(state_attr(light_group, 'group_entities') or [light_group])
+       | rejectattr('state', 'in', ['unavailable', 'unknown'])
+       | map(attribute='entity_id') | sort | list }}
+  # hue/sat/bri are [min, max] ranges picked at random per bulb per step; Rainbow's
+  # hue is worked out instead. Times are in seconds.
+  styles:
+    Party: { hue: [0, 359], sat: [100, 100], bri: [100, 100], transition: 0.3, step: 1 }
+    Rainbow: { hue: [0, 0], sat: [100, 100], bri: [100, 100], transition: 1.5, step: 1.5 }
+    Ocean: { hue: [170, 260], sat: [70, 100], bri: [40, 80], transition: 4, step: 4 }
+    Fire: { hue: [0, 40], sat: [100, 100], bri: [50, 100], transition: 0.5, step: 0.8 }
+
+triggers:
+  - trigger: state
+    entity_id: !input show_select
+    not_from:
+      - unknown
+      - unavailable
+    not_to:
+      - unknown
+      - unavailable
+    id: changed
+  # A restart or reload kills a running show; put the room back.
+  - trigger: homeassistant
+    event: start
+    id: tidy
+  - trigger: event
+    event_type: automation_reloaded
+    id: tidy
+
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: tidy
+          - not:
+              - condition: state
+                entity_id: !input show_select
+                state: "Off"
+        sequence:
+          # Runs this automation again as a stop.
+          - action: input_select.select_option
+            target:
+              entity_id: !input show_select
+            data:
+              option: "Off"
+
+      - conditions:
+          - condition: trigger
+            id: changed
+          - condition: state
+            entity_id: !input show_select
+            state: "Off"
+        sequence:
+          - if:
+              - condition: template
+                value_template: >-
+                  {{ states.scene | selectattr('entity_id', 'eq', 'scene.' ~ scene_id)
+                     | list | count > 0 }}
+            then:
+              - action: scene.turn_on
+                target:
+                  entity_id: "scene.{{ scene_id }}"
+                data:
+                  transition: 1
+            else:
+              - action: light.turn_on
+                target:
+                  entity_id: !input light_group
+                data:
+                  color_temp_kelvin: "{{ fallback_kelvin }}"
+                  transition: 1
+
+      - conditions:
+          - condition: trigger
+            id: changed
+          - condition: template
+            value_template: "{{ bulbs | count > 0 }}"
+        sequence:
+          - variables:
+              cfg: "{{ styles.get(trigger.to_state.state, styles.Party) }}"
+              rainbow: "{{ trigger.to_state.state == 'Rainbow' }}"
+              n: "{{ bulbs | count }}"
+              end: "{{ now().timestamp() + (duration | float(15)) * 60 }}"
+          # Only save the room when a show starts, not when switching between styles.
+          - if:
+              - condition: template
+                value_template: "{{ trigger.from_state.state == 'Off' }}"
+            then:
+              - action: scene.create
+                data:
+                  scene_id: "{{ scene_id }}"
+                  snapshot_entities: "{{ bulbs }}"
+          - repeat:
+              sequence:
+                - variables:
+                    step: "{{ repeat.index }}"
+                - repeat:
+                    for_each: "{{ bulbs }}"
+                    sequence:
+                      - action: light.turn_on
+                        target:
+                          entity_id: "{{ repeat.item }}"
+                        data:
+                          hs_color: >-
+                            {% if rainbow %}
+                              {% set hue = (step * 25 + (repeat.index - 1) * 360 / n) % 360 %}
+                            {% else %}
+                              {% set hue = range(cfg.hue[0], cfg.hue[1] + 1) | random %}
+                            {% endif %}
+                            [{{ hue | round(0) }}, {{ range(cfg.sat[0], cfg.sat[1] + 1) | random }}]
+                          brightness_pct: "{{ range(cfg.bri[0], cfg.bri[1] + 1) | random }}"
+                          transition: "{{ cfg.transition }}"
+                - delay:
+                    seconds: "{{ cfg.step }}"
+              until:
+                - condition: template
+                  value_template: "{{ now().timestamp() >= end | float }}"
+          # Time's up: back to normal (this runs the automation again as a stop).
+          - action: input_select.select_option
+            target:
+              entity_id: !input show_select
+            data:
+              option: "Off"
