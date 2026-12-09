@@ -81,7 +81,8 @@ blueprint:
       description: >-
         The zone that counts as arriving. Home is often too small to give any warning
         when driving; a larger zone around home (e.g. 1 km) turns the light on before
-        you get there.
+        you get there. Make that zone passive, so people in it still show as away
+        and aren't grouped together on the map.
       default: zone.home
       selector:
         entity:
@@ -242,11 +243,12 @@ triggers:
     for:
       seconds: !input no_motion_wait
     id: cleared
-  # A person's zone changing (arriving, or moving on into home) restarts the arrival
-  # wait. `to: null` ignores GPS-only attribute updates.
+  # A change in a person's zones (arriving, moving on into home, or leaving) restarts
+  # the arrival wait. This watches `in_zones` rather than the state, because entering
+  # a passive zone leaves the state as not_home. GPS-only updates don't change it.
   - trigger: state
     entity_id: !input arrival_people
-    to: null
+    attribute: in_zones
     for:
       seconds: !input arrival_wait
     id: cleared
@@ -327,15 +329,16 @@ conditions:
               {{ expand(door_sensors) | map(attribute='last_changed')
                  | select('gt', now() - timedelta(seconds=[no_motion_wait | int(0) - 1, 0] | max))
                  | list | count == 0 }}
-          # Nobody in the arrival zone arrived (or moved within it) within the
-          # arrival wait. People who have left don't hold the light on.
+          # Nobody entered or left the arrival zone (or home) within the arrival
+          # wait. A person's state doesn't change on entering a passive zone, so this
+          # goes by when each zone's list of people last changed (its last_updated).
           - condition: template
             value_template: >-
-              {% set in_zone = state_attr(arrival_zone, 'persons') or [] %}
-              {{ expand(arrival_people) | selectattr('entity_id', 'in', in_zone)
-                 | map(attribute='last_changed')
-                 | select('gt', now() - timedelta(seconds=[arrival_wait | int(0) - 1, 0] | max))
-                 | list | count == 0 }}
+              {{ arrival_people | count == 0
+                 or expand([arrival_zone, 'zone.home'] | unique | list)
+                    | map(attribute='last_updated')
+                    | select('gt', now() - timedelta(seconds=[arrival_wait | int(0) - 1, 0] | max))
+                    | list | count == 0 }}
       - and:
           - condition: trigger
             id: reload
