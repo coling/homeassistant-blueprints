@@ -10,22 +10,21 @@ blueprint:
     Create an input_select with the options **Off, Party, Rainbow, Ocean and Fire**
     (any other option plays as Party). Picking a style starts it, picking another
     switches straight over, and picking Off (or the show running for its full length)
-    puts the lights back to normal, or off if they were off when the show started.
-    Turning the lights off during a show ends it and leaves them off. An optional
-    "back to normal" button stops any show and puts the room back to normal.
+    puts each bulb back how it was before the show, or off if the lights were off.
+    Turning the lights off during a show ends it and leaves them off.
 
 
-    "Normal" is best stored: give it an input_text and a "save" input_button, set the
-    room how you like it and press the button. The show then always ends on that
-    colour and brightness, sent to the whole group at once. Without one, the show
-    puts each bulb back how Home Assistant last saw it, which is only as good as what
-    the bulbs report.
+    Optional buttons for set lights, each of which stops any show first:
+    **Default** and **Nighttime** are lights anyone can save (set the room how you
+    like it and press the matching save button; each is stored in an input_text),
+    and **Reset** is always full-brightness white at a fixed colour temperature, so
+    there is a light that can't be saved over.
 
 
     Zigbee2MQTT bulbs (optional, give the base topic): switching the bulbs off and on
-    at the wall during a show ends it, as the bulbs rejoining is seen. For Tuya colour
-    bulbs, saving the normal light can also make it the bulbs' own power-on colour, so
-    they come back on in it after a power cut rather than in the show's last colours.
+    at the wall during a show ends it, as the bulbs rejoining is seen. For bulbs that
+    come back on after a power cut, set their power-on colour to "previous", and a cut
+    during a show then ends on the light from before the show.
 
 
     The lights come from a Zigbee2MQTT (or other) light group's members, so adding or
@@ -56,43 +55,96 @@ blueprint:
             - domain: light
     duration:
       name: Show length
-      description: How long a show runs before the room goes back to normal.
+      description: How long a show runs before the room goes back to how it was.
       default: 15
       selector:
         number:
           min: 1
           max: 120
           unit_of_measurement: minutes
-    normal_light:
-      name: Normal light (optional)
-      description: >-
-        An input_text (maximum length 255) holding the room's normal colour and
-        brightness, which every show ends on. Fill it with the save button below.
-      default: ""
-      selector:
-        entity:
-          filter:
-            - domain: input_text
-    save_button:
-      name: Save normal light button (optional)
-      description: >-
-        An input_button. Pressing it (with no show playing) stores the lights' current
-        colour and brightness as the normal light.
-      default: []
-      selector:
-        entity:
-          filter:
-            - domain: input_button
-    reset_button:
-      name: Back to normal button (optional)
-      description: >-
-        An input_button. Pressing it stops any show and puts the lights back to normal
-        (or to how they were before the last show, when there is no normal light).
-      default: []
-      selector:
-        entity:
-          filter:
-            - domain: input_button
+    set_lights:
+      name: Set lights
+      icon: mdi:lightbulb-group
+      collapsed: false
+      input:
+        default_light:
+          name: Default light (optional)
+          description: >-
+            An input_text (maximum length 255) holding the room's default colour and
+            brightness. Fill it with the save button below.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: input_text
+        default_button:
+          name: Default button (optional)
+          description: An input_button that stops any show and puts on the default light.
+          default: []
+          selector:
+            entity:
+              filter:
+                - domain: input_button
+        save_default_button:
+          name: Save default button (optional)
+          description: >-
+            An input_button. Pressing it (with no show playing) stores the lights'
+            current colour and brightness as the default light.
+          default: []
+          selector:
+            entity:
+              filter:
+                - domain: input_button
+        nighttime_light:
+          name: Nighttime light (optional)
+          description: >-
+            An input_text (maximum length 255) holding a second saved light, e.g. a
+            dim one for bedtime. Fill it with the save button below.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: input_text
+        nighttime_button:
+          name: Nighttime button (optional)
+          description: An input_button that stops any show and puts on the nighttime light.
+          default: []
+          selector:
+            entity:
+              filter:
+                - domain: input_button
+        save_nighttime_button:
+          name: Save nighttime button (optional)
+          description: >-
+            An input_button. Pressing it (with no show playing) stores the lights'
+            current colour and brightness as the nighttime light.
+          default: []
+          selector:
+            entity:
+              filter:
+                - domain: input_button
+        reset_button:
+          name: Reset button (optional)
+          description: >-
+            An input_button that stops any show and puts the lights on full-brightness
+            white at the reset colour temperature. This light can't be saved over.
+          default: []
+          selector:
+            entity:
+              filter:
+                - domain: input_button
+        reset_kelvin:
+          name: Reset white
+          description: >-
+            The colour temperature of the reset light. Also used when a show ends and
+            there is nothing else to go back to (Home Assistant restarted during it
+            and no default light is saved).
+          default: 2700
+          selector:
+            color_temp:
+              unit: kelvin
+              min: 2000
+              max: 6500
     z2m_base_topic:
       name: Zigbee2MQTT base topic (optional)
       description: >-
@@ -102,28 +154,6 @@ blueprint:
       default: ""
       selector:
         text:
-    tuya_power_on:
-      name: Make the normal light the bulbs' power-on colour (Tuya)
-      description: >-
-        For Tuya colour bulbs in Zigbee2MQTT (needs the base topic): saving the normal
-        light also stores it in each bulb as its power-on colour and brightness, so the
-        bulbs come back on in it after a power cut. Takes the place of the bulbs' "color
-        power on behavior" setting.
-      default: false
-      selector:
-        boolean:
-    fallback_kelvin:
-      name: Fallback white
-      description: >-
-        Only used when there is no normal light and the lights' earlier state was lost
-        (Home Assistant restarted during a show): the colour temperature the room goes
-        back to.
-      default: 2700
-      selector:
-        color_temp:
-          unit: kelvin
-          min: 2000
-          max: 6500
 
 mode: restart
 max_exceeded: silent
@@ -133,25 +163,35 @@ trigger_variables:
 
 variables:
   z2m_base: !input z2m_base_topic
-  tuya_power_on: !input tuya_power_on
   show_select: !input show_select
   light_group: !input light_group
   duration: !input duration
-  fallback_kelvin: !input fallback_kelvin
-  normal_light: !input normal_light
-  # The stored normal light, e.g. {"brightness": 120, "color_temp_kelvin": 2700}, keeping
-  # only the keys light.turn_on is given. Empty if there is none or it doesn't parse.
-  normal: >-
-    {% set v = (states(normal_light) if normal_light else '') | from_json(default={}) %}
-    {% set ns = namespace(d={}) %}
-    {% if v is mapping and v.brightness is defined %}
-      {% for k in ['brightness', 'color_temp_kelvin', 'xy_color'] if v[k] is defined %}
-        {% set ns.d = dict(ns.d, **{k: v[k]}) %}
-      {% endfor %}
-    {% endif %}
-    {{ ns.d }}
-  # Where the room's state is saved while a show runs: each bulb, when there is no
-  # normal light; otherwise only a marker that the lights were off.
+  default_light: !input default_light
+  nighttime_light: !input nighttime_light
+  reset_kelvin: !input reset_kelvin
+  # The set lights as light.turn_on data. The saved ones look like
+  # {"brightness": 120, "color_temp_kelvin": 2700}, keeping only the keys light.turn_on
+  # is given; one that is empty or doesn't parse is {}.
+  presets: >-
+    {%- set ns = namespace(p={'reset': {'brightness': 255, 'color_temp_kelvin': reset_kelvin | int(2700)}}) %}
+    {%- for slot, helper in [('default', default_light), ('nighttime', nighttime_light)] %}
+      {%- set v = (states(helper) if helper else '') | from_json(default={}) %}
+      {%- set d = namespace(d={}) %}
+      {%- if v is mapping and v.brightness is defined %}
+        {%- for k in ['brightness', 'color_temp_kelvin', 'xy_color'] if v[k] is defined %}
+          {%- set d.d = dict(d.d, **{k: v[k]}) %}
+        {%- endfor %}
+      {%- endif %}
+      {%- set ns.p = dict(ns.p, **{slot: d.d}) %}
+    {%- endfor %}
+    {{ ns.p }}
+  # The buttons that put on each set light.
+  buttons:
+    default: !input default_button
+    nighttime: !input nighttime_button
+    reset: !input reset_button
+  # Where the room's state is saved while a show runs: each bulb, or only a marker
+  # that the lights were off.
   scene_id: "{{ show_select.split('.')[1] }}_before_show"
   was_off_id: "{{ show_select.split('.')[1] }}_was_off"
   scenes: "{{ states.scene | map(attribute='entity_id') | list }}"
@@ -196,17 +236,35 @@ triggers:
     event_type: automation_reloaded
     id: tidy
   - trigger: state
-    entity_id: !input save_button
+    entity_id: !input default_button
     not_to:
       - unknown
       - unavailable
-    id: save
+    id: apply_default
+  - trigger: state
+    entity_id: !input nighttime_button
+    not_to:
+      - unknown
+      - unavailable
+    id: apply_nighttime
   - trigger: state
     entity_id: !input reset_button
     not_to:
       - unknown
       - unavailable
-    id: reset
+    id: apply_reset
+  - trigger: state
+    entity_id: !input save_default_button
+    not_to:
+      - unknown
+      - unavailable
+    id: save_default
+  - trigger: state
+    entity_id: !input save_nighttime_button
+    not_to:
+      - unknown
+      - unavailable
+    id: save_nighttime
   # A bulb announcing itself has just been powered on (or rejoined).
   - trigger: mqtt
     topic: "{{ z2m_topic ~ '/bridge/event' }}"
@@ -225,7 +283,9 @@ conditions:
   - or:
       - not:
           - condition: trigger
-            id: save
+            id:
+              - save_default
+              - save_nighttime
       - condition: state
         entity_id: !input show_select
         state: "Off"
@@ -258,30 +318,51 @@ actions:
           - condition: trigger
             id:
               - tidy
-              - reset
               - announce
+              - apply_default
+              - apply_nighttime
+              - apply_reset
           - not:
               - condition: state
                 entity_id: !input show_select
                 state: "Off"
         sequence:
-          # Runs this automation again as a stop.
+          # Runs this automation again as a stop (which sees which button was pressed).
           - action: input_select.select_option
             target:
               entity_id: !input show_select
             data:
               option: "Off"
 
-      # Stopped (or "back to normal" with no show playing).
+      # Stopped, or a set-light button pressed with no show playing.
       - conditions:
           - condition: trigger
             id:
               - changed
-              - reset
+              - apply_default
+              - apply_nighttime
+              - apply_reset
           - condition: state
             entity_id: !input show_select
             state: "Off"
         sequence:
+          - variables:
+              # The set light asked for: the button pressed, or, when a button press
+              # stopped a show, the one pressed in the last few seconds.
+              target: >-
+                {%- set ns = namespace(t='', at=now() - timedelta(seconds=5)) %}
+                {%- if trigger.id.startswith('apply_') %}
+                  {%- set ns.t = trigger.id[6:] %}
+                {%- else %}
+                  {%- for slot, b in buttons.items() if b is string and b != '' %}
+                    {%- set ts = as_datetime(states(b), none) %}
+                    {%- if ts is not none and ts > ns.at %}
+                      {%- set ns.t = slot %}
+                      {%- set ns.at = ts %}
+                    {%- endif %}
+                  {%- endfor %}
+                {%- endif %}
+                {{ ns.t }}
           # Let the show's last colour commands land first, or a bulb still busy with
           # them can miss the restore.
           - delay:
@@ -294,6 +375,14 @@ actions:
                 - choose:
                     - conditions:
                         - condition: template
+                          value_template: "{{ target != '' }}"
+                      sequence:
+                        - action: light.turn_on
+                          target:
+                            entity_id: !input light_group
+                          data: "{{ presets[target] if presets[target] | count > 0 else presets.reset }}"
+                    - conditions:
+                        - condition: template
                           value_template: "{{ 'scene.' ~ was_off_id in scenes }}"
                       sequence:
                         - action: light.turn_off
@@ -301,34 +390,35 @@ actions:
                             entity_id: !input light_group
                     - conditions:
                         - condition: template
-                          value_template: "{{ normal | count > 0 }}"
-                      sequence:
-                        - action: light.turn_on
-                          target:
-                            entity_id: !input light_group
-                          data: "{{ normal }}"
-                    - conditions:
-                        - condition: template
                           value_template: "{{ 'scene.' ~ scene_id in scenes }}"
                       sequence:
                         - action: scene.turn_on
                           target:
                             entity_id: "scene.{{ scene_id }}"
+                    # Nothing saved from before the show (Home Assistant restarted).
+                    - conditions:
+                        - condition: template
+                          value_template: "{{ presets.default | count > 0 }}"
+                      sequence:
+                        - action: light.turn_on
+                          target:
+                            entity_id: !input light_group
+                          data: "{{ presets.default }}"
                   default:
                     - action: light.turn_on
                       target:
                         entity_id: !input light_group
-                      data:
-                        color_temp_kelvin: "{{ fallback_kelvin }}"
+                      data: "{{ presets.reset }}"
                 - delay:
                     seconds: 2
-          - if:
-              - condition: template
-                value_template: "{{ 'scene.' ~ was_off_id in scenes }}"
-            then:
-              - action: scene.delete
-                target:
-                  entity_id: "scene.{{ was_off_id }}"
+          # Used up: a later stop mustn't go back to an old snapshot.
+          - repeat:
+              for_each: >-
+                {{ ['scene.' ~ was_off_id, 'scene.' ~ scene_id] | select('in', scenes) | list }}
+              sequence:
+                - action: scene.delete
+                  target:
+                    entity_id: "{{ repeat.item }}"
 
       # Mark the room as off, so the stop leaves it off.
       - conditions:
@@ -347,17 +437,21 @@ actions:
 
       - conditions:
           - condition: trigger
-            id: save
+            id:
+              - save_default
+              - save_nighttime
         sequence:
+          - variables:
+              helper: "{{ default_light if trigger.id == 'save_default' else nighttime_light }}"
           - if:
               - condition: template
                 value_template: >-
-                  {{ normal_light != '' and is_state(light_group, 'on')
+                  {{ helper != '' and is_state(light_group, 'on')
                      and state_attr(light_group, 'brightness') is not none }}
             then:
               - action: input_text.set_value
                 target:
-                  entity_id: "{{ normal_light }}"
+                  entity_id: "{{ helper }}"
                 data:
                   value: >-
                     {% set b = state_attr(light_group, 'brightness') %}
@@ -366,39 +460,6 @@ actions:
                     {% else %}
                       {{ {'brightness': b, 'xy_color': state_attr(light_group, 'xy_color') | list} | to_json }}
                     {% endif %}
-              # Tuya's power-on command (0xF9): mode 2 ("custom") then hue (0-360),
-              # saturation, colour brightness, white brightness and colour temperature
-              # (0-1000, warm to cool), each 2 bytes, big-endian. A colour has no white
-              # values and a white no colour ones.
-              - if:
-                  - condition: template
-                    value_template: "{{ tuya_power_on and z2m_base != '' }}"
-                then:
-                  - variables:
-                      power_on: >-
-                        {% set b = [10, (state_attr(light_group, 'brightness') * 1000 / 255) | round(0) | int] | max %}
-                        {% if state_attr(light_group, 'color_mode') == 'color_temp' %}
-                          {% set lo = 1000000 / (state_attr(light_group, 'min_color_temp_kelvin') | int(2000)) %}
-                          {% set hi = 1000000 / (state_attr(light_group, 'max_color_temp_kelvin') | int(6500)) %}
-                          {% set k = 1000000 / (state_attr(light_group, 'color_temp_kelvin') | int(2700)) %}
-                          {% set t = ((lo - k) / (lo - hi) * 1000) | round(0) | int %}
-                          {% set v = [0, 0, 0, b, [0, [t, 1000] | min] | max] %}
-                        {% else %}
-                          {% set hs = state_attr(light_group, 'hs_color') or [0, 0] %}
-                          {% set v = [hs[0] | round(0) | int, (hs[1] * 10) | round(0) | int, b, 0, 0] %}
-                        {% endif %}
-                        {% set ns = namespace(d=[]) %}
-                        {% for x in v %}{% set ns.d = ns.d + [x // 256, x % 256] %}{% endfor %}
-                        {{ ns.d }}
-                  - repeat:
-                      for_each: "{{ ieees }}"
-                      sequence:
-                        - action: mqtt.publish
-                          data:
-                            topic: "{{ z2m_base }}/{{ repeat.item }}/set"
-                            payload: >-
-                              {{ {'command': {'cluster': 'lightingColorCtrl', 'command': 'tuyaOnStartUp',
-                                  'payload': {'mode': 512, 'data': power_on}}} | to_json }}
 
       - conditions:
           - condition: trigger
@@ -418,28 +479,26 @@ actions:
             then:
               - choose:
                   - conditions:
-                      - condition: template
-                        value_template: "{{ normal | count > 0 and is_state(light_group, 'off') }}"
+                      - condition: state
+                        entity_id: !input light_group
+                        state: "off"
                     sequence:
                       - action: scene.create
                         data:
                           scene_id: "{{ was_off_id }}"
                           snapshot_entities: "{{ [light_group] }}"
-                  - conditions:
+                default:
+                  - if:
                       - condition: template
-                        value_template: "{{ normal | count > 0 and 'scene.' ~ was_off_id in scenes }}"
-                    sequence:
+                        value_template: "{{ 'scene.' ~ was_off_id in scenes }}"
+                    then:
                       - action: scene.delete
                         target:
                           entity_id: "scene.{{ was_off_id }}"
-                  - conditions:
-                      - condition: template
-                        value_template: "{{ normal | count == 0 }}"
-                    sequence:
-                      - action: scene.create
-                        data:
-                          scene_id: "{{ scene_id }}"
-                          snapshot_entities: "{{ bulbs }}"
+                  - action: scene.create
+                    data:
+                      scene_id: "{{ scene_id }}"
+                      snapshot_entities: "{{ bulbs }}"
           - repeat:
               sequence:
                 - variables:
@@ -465,7 +524,7 @@ actions:
               until:
                 - condition: template
                   value_template: "{{ now().timestamp() >= end | float }}"
-          # Time's up: back to normal (this runs the automation again as a stop).
+          # Time's up: back to how it was (this runs the automation again as a stop).
           - action: input_select.select_option
             target:
               entity_id: !input show_select
