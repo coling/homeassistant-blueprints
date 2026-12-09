@@ -361,13 +361,14 @@ actions:
               - motion
               - door_opened
               - arrived
+        # homeassistant.turn_on/off sends each entity only its own domain's action.
+        # Calling light.turn_on on a switch (or vice versa) logs a "Referenced
+        # entities ... are missing" warning on every run.
         sequence:
-          - action: switch.turn_on
-            target: !input target_light
-          - action: light.turn_on
-            target: !input target_light
+          - action: homeassistant.turn_on
+            target:
+              entity_id: "{{ target_entities }}"
     default:
-      - action: switch.turn_off
-        target: !input target_light
-      - action: light.turn_off
-        target: !input target_light
+      - action: homeassistant.turn_off
+        target:
+          entity_id: "{{ target_entities }}"
