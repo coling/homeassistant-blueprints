@@ -4,7 +4,8 @@ blueprint:
     Turn a light/switch on when motion is detected (or an optional door opens, or
     someone arrives home) after sunset, and off again once motion, the doors and
     arrivals have been quiet for their wait times.
-    The override switch keeps it on at any time.
+    The mode helper keeps it on at any time (On), runs it automatically (Auto), or
+    keeps it off (Disabled). A plain on/off toggle also works: on = On, off = Auto.
 
     Every run is a single quick action (no long waits), so a later trigger can never
     cancel a pending turn-off: the light always goes off once motion has been clear
@@ -21,12 +22,20 @@ blueprint:
     min_version: "2026.7.0"
   input:
     override_switch:
-      name: Override Switch
-      description: The switch to turn the lights on (at any time)
+      name: Mode
+      description: >-
+        An input_select with the options "Auto", "On" and "Disabled" (spelt exactly
+        so): On keeps the light on, Auto switches it from motion, doors and arrivals,
+        and Disabled keeps it off. An input_boolean also works as a two-way mode:
+        on = On, off = Auto. Switching to Auto leaves the light on if there is still
+        activity after dark, and turns it off once everything has been quiet for the
+        wait time.
       selector:
         entity:
           filter:
-            - domain: input_boolean
+            - domain:
+                - input_boolean
+                - input_select
     motion_sensor:
       name: Motion Sensor
       description: This sensor to trigger the light at night
@@ -39,7 +48,7 @@ blueprint:
       name: Door sensors (optional)
       description: >-
         Doors next to the light. Opening one turns the light on between sunset and
-        sunrise (unless the override is on). The additional conditions and re-trigger
+        sunrise (in Auto mode). The additional conditions and re-trigger
         cooldown only apply to motion, so a door works at any time of night. Opening or
         closing a door restarts the wait time.
       default: []
@@ -57,7 +66,7 @@ blueprint:
       name: Arriving people (optional)
       description: >-
         People whose arrival lights the way in. When one of them enters the arrival
-        zone between sunset and sunrise (unless the override is on), the light comes on
+        zone between sunset and sunrise (in Auto mode), the light comes on
         and stays on for the arrival wait time, or longer if there is motion. Like a
         door, this ignores the additional conditions and the re-trigger cooldown. Needs
         a person with a GPS tracker (e.g. the companion app).
@@ -162,16 +171,23 @@ variables:
     {{ ns.e | select('match', '^(light|switch)\\.') | unique | list }}
 
 triggers:
+  # Mode changes. "on"/"off" are an input_boolean's states, "On"/"Auto"/"Disabled"
+  # an input_select's options.
   - trigger: state
     entity_id: !input override_switch
-    from: "off"
-    to: "on"
-    id: switch_on
+    to: ["on", "On"]
+    not_from: [unavailable, unknown]
+    id: mode_on
   - trigger: state
     entity_id: !input override_switch
-    from: "on"
-    to: "off"
-    id: switch_off
+    to: ["off", "Auto"]
+    not_from: [unavailable, unknown]
+    id: mode_auto
+  - trigger: state
+    entity_id: !input override_switch
+    to: Disabled
+    not_from: [unavailable, unknown]
+    id: mode_disabled
   - trigger: motion.detected
     target:
       entity_id: !input motion_sensor
@@ -246,22 +262,47 @@ conditions:
   - or:
       - condition: trigger
         id:
-          - switch_on
-          - switch_off
+          - mode_on
+          - mode_disabled
       - and:
           - condition: trigger
             id: ha_start
           - condition: state
             entity_id: !input override_switch
-            state: "off"
-      # Off once motion, every door and arrivals have been quiet. Skipped
-      # when everything is already off, to keep the traces useful.
+            state: ["off", "Auto", "Disabled"]
+      # Switching to Auto after dark while there is motion: on, as motion would.
       - and:
           - condition: trigger
-            id: cleared
+            id: mode_auto
+          - condition: sun
+            after: sunset
+            before: sunrise
+          - condition: state
+            entity_id: !input motion_sensor
+            state: "on"
+          - condition: !input additional_motion_conditions
+      # Switching to Auto in daylight: motion wouldn't turn the light on now, so off.
+      - and:
+          - condition: trigger
+            id: mode_auto
+          - not:
+              - condition: sun
+                after: sunset
+                before: sunrise
+          - condition: template
+            value_template: "{{ expand(target_entities) | selectattr('state', 'eq', 'on') | list | count > 0 }}"
+      # Off once motion, every door and arrivals have been quiet. Skipped
+      # when everything is already off, to keep the traces useful.
+      # Switching to Auto after dark uses the same check: with activity still
+      # going the light stays on, and the pending "cleared" trigger turns it off.
+      - and:
+          - condition: trigger
+            id:
+              - cleared
+              - mode_auto
           - condition: state
             entity_id: !input override_switch
-            state: "off"
+            state: ["off", "Auto"]
           - condition: template
             value_template: "{{ expand(target_entities) | selectattr('state', 'eq', 'on') | list | count > 0 }}"
           - or:
@@ -300,7 +341,7 @@ conditions:
             id: reload
           - condition: state
             entity_id: !input override_switch
-            state: "off"
+            state: ["off", "Auto"]
           - not:
               - condition: state
                 entity_id: !input motion_sensor
@@ -321,7 +362,7 @@ conditions:
             before: sunrise
           - condition: state
             entity_id: !input override_switch
-            state: "off"
+            state: ["off", "Auto"]
       # A door is a deliberate action, so it ignores the motion-only conditions.
       - and:
           - condition: trigger
@@ -331,7 +372,7 @@ conditions:
             before: sunrise
           - condition: state
             entity_id: !input override_switch
-            state: "off"
+            state: ["off", "Auto"]
       - and:
           - condition: trigger
             id: motion
@@ -340,7 +381,7 @@ conditions:
             before: sunrise
           - condition: state
             entity_id: !input override_switch
-            state: "off"
+            state: ["off", "Auto"]
           - condition: !input additional_motion_conditions
           # Measured from the light's own last change, not this automation's last
           # run: a run that changes nothing (e.g. an off when already off) must not
@@ -355,12 +396,24 @@ conditions:
 actions:
   - choose:
       - conditions:
-          - condition: trigger
-            id:
-              - switch_on
-              - motion
-              - door_opened
-              - arrived
+          - or:
+              - condition: trigger
+                id:
+                  - mode_on
+                  - motion
+                  - door_opened
+                  - arrived
+              # Auto after dark with motion (see conditions); otherwise Auto
+              # only gets here to turn the light off.
+              - and:
+                  - condition: trigger
+                    id: mode_auto
+                  - condition: sun
+                    after: sunset
+                    before: sunrise
+                  - condition: state
+                    entity_id: !input motion_sensor
+                    state: "on"
         # homeassistant.turn_on/off sends each entity only its own domain's action.
         # Calling light.turn_on on a switch (or vice versa) logs a "Referenced
         # entities ... are missing" warning on every run.
