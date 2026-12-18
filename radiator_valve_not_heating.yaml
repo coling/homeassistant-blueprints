@@ -1,0 +1,223 @@
+blueprint:
+  name: Radiator Valve Not Heating Alert
+  description: >-
+    Alert when a radiator valve (TRV) doesn't warm up while the boiler thermostat is
+    heating and the valve's own target says it should be open.
+
+    When the heat source starts heating, the valve's reading is noted. If it is at
+    least the "Gap below target" under the valve's target, the valve should be open.
+    After the wait time (cancelled if the heat source stops heating first), the alert
+    is sent if the reading has risen by less than the "Minimum rise".
+
+    The alert has a "Re-sync valve" button. It drops the valve's target below the
+    room temperature for a few minutes and then puts it back. That makes the valve
+    drive fully closed and reopen, which brings back a valve that has lost track of
+    its position (it thinks it's open, so its motor never runs). Nothing changes
+    unless the button is tapped. If Home Assistant restarts during the re-sync, the
+    target stays at the re-sync temperature, so check it.
+
+    Only the valve's temperature reading and target are used, never its mode, so
+    valves that show their mode or state wrongly still work. Valves that only report
+    every 30 minutes or so need a wait of 40 minutes or more.
+  domain: automation
+  source_url: https://github.com/coling/homeassistant-blueprints/blob/main/radiator_valve_not_heating.yaml
+  homeassistant:
+    min_version: "2026.7.0"
+  input:
+    valve:
+      name: Radiator valve
+      description: The valve (TRV) to watch.
+      selector:
+        entity:
+          filter:
+            - domain: climate
+    heat_source:
+      name: Heat source
+      description: >-
+        The thermostat that runs the boiler (its "heating" action starts each check).
+      selector:
+        entity:
+          filter:
+            - domain: climate
+    notify_device:
+      name: Phone to alert
+      description: A device with the Home Assistant companion app.
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+    wait_minutes:
+      name: Wait time
+      description: How long the heat source must have been heating before checking.
+      default: 40
+      selector:
+        number:
+          min: 10
+          max: 180
+          step: 5
+          unit_of_measurement: min
+    min_rise:
+      name: Minimum rise
+      description: Alert if the valve's reading has risen by less than this.
+      default: 1.0
+      selector:
+        number:
+          min: 0.5
+          max: 5
+          step: 0.5
+          unit_of_measurement: "°C"
+    min_gap:
+      name: Gap below target
+      description: >-
+        Only check when the valve's reading is at least this far below its target at
+        the start (otherwise the valve may rightly be closed or throttling, and
+        rise too little to count).
+      default: 2.0
+      selector:
+        number:
+          min: 0.5
+          max: 5
+          step: 0.5
+          unit_of_measurement: "°C"
+    resync_temperature:
+      name: Re-sync temperature
+      description: The temporary target the re-sync button sets (below the room temperature).
+      default: 5
+      selector:
+        number:
+          min: 5
+          max: 15
+          step: 0.5
+          unit_of_measurement: "°C"
+    resync_minutes:
+      name: Re-sync time
+      description: How long the re-sync holds the low target before putting it back.
+      default: 5
+      selector:
+        number:
+          min: 1
+          max: 30
+          step: 1
+          unit_of_measurement: min
+
+mode: parallel
+max: 10
+
+trigger_variables:
+  valve: !input valve
+
+triggers:
+  - trigger: climate.started_heating
+    target:
+      entity_id: !input heat_source
+    id: heating_started
+  - trigger: event
+    event_type: mobile_app_notification_action
+    id: resync
+
+conditions:
+  - condition: or
+    conditions:
+      - condition: trigger
+        id: heating_started
+      - condition: template
+        value_template: "{{ trigger.event.data.action == 'RADIATOR_RESYNC_' ~ valve }}"
+
+variables:
+  heat_source: !input heat_source
+  notify_device: !input notify_device
+  wait_minutes: !input wait_minutes
+  min_rise: !input min_rise
+  min_gap: !input min_gap
+  resync_temperature: !input resync_temperature
+  resync_minutes: !input resync_minutes
+  valve_name: "{{ state_attr(valve, 'friendly_name') or valve }}"
+  notify_action: "notify.mobile_app_{{ device_attr(notify_device, 'name') | slugify }}"
+  resync_action: "RADIATOR_RESYNC_{{ valve }}"
+  tag: "radiator_{{ valve.split('.')[1] }}"
+
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: heating_started
+        sequence:
+          - variables:
+              start_temp: "{{ state_attr(valve, 'current_temperature') }}"
+              start_target: "{{ state_attr(valve, 'temperature') }}"
+          - alias: The valve should be open (reading well below its target)
+            condition: template
+            value_template: >-
+              {{ start_temp is number and start_target is number
+                 and start_target - start_temp >= min_gap }}
+          - alias: Wait, giving up if the heat source stops heating first
+            wait_template: "{{ state_attr(heat_source, 'hvac_action') != 'heating' }}"
+            timeout:
+              minutes: !input wait_minutes
+          - condition: template
+            value_template: "{{ not wait.completed }}"
+          - variables:
+              end_temp: "{{ state_attr(valve, 'current_temperature') }}"
+              end_target: "{{ state_attr(valve, 'temperature') }}"
+          - alias: Still wants heat, but hasn't warmed up
+            condition: template
+            value_template: >-
+              {{ end_temp is number and end_target is number
+                 and end_target - start_temp >= min_gap
+                 and end_temp - start_temp < min_rise }}
+          - action: "{{ notify_action }}"
+            data:
+              title: "{{ valve_name }} isn't heating"
+              message: >-
+                The heating has been on for {{ wait_minutes }} min but it has only gone
+                from {{ start_temp }}° to {{ end_temp }}° (target {{ end_target }}°).
+                Re-sync drops its target to {{ resync_temperature }}° for
+                {{ resync_minutes }} min and puts it back.
+              data:
+                tag: "{{ tag }}"
+                notification_icon: mdi:radiator-off
+                actions:
+                  - action: "{{ resync_action }}"
+                    title: Re-sync valve
+      - conditions:
+          - condition: trigger
+            id: resync
+        sequence:
+          - variables:
+              original_target: "{{ state_attr(valve, 'temperature') }}"
+          - if:
+              - condition: template
+                value_template: >-
+                  {{ original_target is not number or original_target <= resync_temperature }}
+            then:
+              - action: "{{ notify_action }}"
+                data:
+                  title: "{{ valve_name }}: re-sync skipped"
+                  message: >-
+                    Its target is {{ original_target }}°, already at or below the
+                    re-sync temperature. Set its normal target first.
+                  data:
+                    tag: "{{ tag }}"
+                    notification_icon: mdi:radiator-off
+              - stop: Target already low
+          - action: climate.set_temperature
+            target:
+              entity_id: "{{ valve }}"
+            data:
+              temperature: "{{ resync_temperature }}"
+          - delay:
+              minutes: !input resync_minutes
+          - action: climate.set_temperature
+            target:
+              entity_id: "{{ valve }}"
+            data:
+              temperature: "{{ original_target }}"
+          - action: "{{ notify_action }}"
+            data:
+              title: "{{ valve_name }} re-synced"
+              message: >-
+                Its target is back to {{ original_target }}°. It should start warming
+                within a few minutes if the heating is on.
+              data:
+                tag: "{{ tag }}"
+                notification_icon: mdi:radiator
