@@ -18,7 +18,10 @@ blueprint:
 
     Only the valve's temperature reading and target are used, never its mode, so
     valves that show their mode or state wrongly still work. Valves that only report
-    every 30 minutes or so need a wait of 40 minutes or more.
+    every 30 minutes or so need a wait of about an hour, so that at least two
+    readings come in after the heating starts (with 40 minutes, a single reading
+    taken 20 minutes in can look like no rise). Valves that report every few
+    minutes can use a shorter wait.
   domain: automation
   source_url: https://github.com/coling/homeassistant-blueprints/blob/main/radiator_valve_not_heating.yaml
   homeassistant:
@@ -49,7 +52,7 @@ blueprint:
     wait_minutes:
       name: Wait time
       description: How long the heat source must have been heating before checking.
-      default: 40
+      default: 60
       selector:
         number:
           min: 10
