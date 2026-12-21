@@ -4,10 +4,12 @@ blueprint:
     Makes an Android phone with the Home Assistant companion app speak out loud,
     even on silent, until it's found.
 
-    Every few seconds the phone says the spoken text at full alarm volume
-    (`alarm_stream_max`: it plays through silent mode and puts the volume back
-    afterwards; Do Not Disturb lets it through if DnD allows alarms, the Android
-    default). The phone also shows a notification with a "Found it" button. It stops
+    Every few seconds the phone alternates between an alarm sound and the spoken
+    text. The sound is a "Found it" notification re-sent on the app's
+    `alarm_stream` channel, which rings even on silent. The speech is at full
+    alarm volume (`alarm_stream_max`: it plays through silent mode and puts the
+    volume back afterwards). Do Not Disturb lets both through if DnD allows
+    alarms, the Android default. It stops
     when "Found it" is tapped, when the maximum time is up, or when the script is
     turned off (e.g. by pressing its dashboard button again). If the script is
     turned off, the notification clears itself at the maximum time.
@@ -33,7 +35,7 @@ blueprint:
         text:
     interval:
       name: Repeat every
-      description: How often the phone speaks.
+      description: One cycle of alarm sound then speech (each gets half).
       default: 10
       selector:
         number:
@@ -69,41 +71,53 @@ variables:
   rounds: "{{ [((max_minutes * 60) / interval) | round(0, 'ceil') | int, 1] | max }}"
 
 sequence:
-  - alias: Show the "Found it" notification
-    action: "{{ notify_action }}"
-    data:
-      title: Find my phone
-      message: Someone is looking for this phone. Tap "Found it" to stop it talking.
-      data:
-        tag: "{{ tag }}"
-        ttl: 0
-        priority: high
-        importance: high
-        channel: Find my phone
-        notification_icon: mdi:cellphone-sound
-        timeout: "{{ max_seconds }}"
-        actions:
-          - action: "{{ found_action }}"
-            title: Found it
-  - alias: Speak until found or time is up
+  - alias: Alarm sound and speech, in turn, until found or time is up
     repeat:
       sequence:
-        - action: "{{ notify_action }}"
+        - alias: '"Found it" notification on the alarm channel (rings through silent)'
+          action: "{{ notify_action }}"
           data:
-            message: TTS
+            title: Find my phone
+            message: Someone is looking for this phone. Tap "Found it" to stop it.
             data:
-              tts_text: "{{ spoken }}"
-              media_stream: alarm_stream_max
+              tag: "{{ tag }}"
               ttl: 0
               priority: high
+              channel: alarm_stream
+              notification_icon: mdi:cellphone-sound
+              timeout: "{{ max_seconds }}"
+              actions:
+                - action: "{{ found_action }}"
+                  title: Found it
         - wait_for_trigger:
             - trigger: event
               event_type: mobile_app_notification_action
               event_data:
                 action: "{{ found_action }}"
           timeout:
-            seconds: "{{ interval }}"
+            seconds: "{{ interval / 2 }}"
           continue_on_timeout: true
+        - if:
+            - condition: template
+              value_template: "{{ wait.trigger is none }}"
+          then:
+            - alias: Speak at full alarm volume
+              action: "{{ notify_action }}"
+              data:
+                message: TTS
+                data:
+                  tts_text: "{{ spoken }}"
+                  media_stream: alarm_stream_max
+                  ttl: 0
+                  priority: high
+            - wait_for_trigger:
+                - trigger: event
+                  event_type: mobile_app_notification_action
+                  event_data:
+                    action: "{{ found_action }}"
+              timeout:
+                seconds: "{{ interval / 2 }}"
+              continue_on_timeout: true
       until:
         - condition: template
           value_template: "{{ wait.trigger is not none or repeat.index >= rounds }}"
