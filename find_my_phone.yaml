@@ -35,8 +35,10 @@ blueprint:
         text:
     interval:
       name: Repeat every
-      description: One cycle of alarm sound then speech (each gets half).
-      default: 10
+      description: >-
+        One cycle of alarm sound then speech (each gets half). Below about 6 s the
+        sound and the speech can run into each other.
+      default: 6
       selector:
         number:
           min: 5
