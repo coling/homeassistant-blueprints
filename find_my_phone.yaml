@@ -1,0 +1,115 @@
+blueprint:
+  name: Find My Phone
+  description: >-
+    Makes an Android phone with the Home Assistant companion app speak out loud,
+    even on silent, until it's found.
+
+    Every few seconds the phone says the spoken text at full alarm volume
+    (`alarm_stream_max`: it plays through silent mode and puts the volume back
+    afterwards; Do Not Disturb lets it through if DnD allows alarms, the Android
+    default). The phone also shows a notification with a "Found it" button. It stops
+    when "Found it" is tapped, when the maximum time is up, or when the script is
+    turned off (e.g. by pressing its dashboard button again). If the script is
+    turned off, the notification clears itself at the maximum time.
+
+    Android only: iPhones need critical-alert sounds instead.
+  domain: script
+  source_url: https://github.com/coling/homeassistant-blueprints/blob/main/find_my_phone.yaml
+  homeassistant:
+    min_version: "2026.7.0"
+  input:
+    phone:
+      name: Phone
+      description: An Android device with the Home Assistant companion app.
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+    spoken_text:
+      name: Spoken text
+      description: What the phone says. Leave empty for "<phone name> is here".
+      default: ""
+      selector:
+        text:
+    interval:
+      name: Repeat every
+      description: How often the phone speaks.
+      default: 10
+      selector:
+        number:
+          min: 5
+          max: 60
+          step: 1
+          unit_of_measurement: s
+    max_minutes:
+      name: Maximum time
+      description: Stop after this long even if nobody taps "Found it".
+      default: 2
+      selector:
+        number:
+          min: 1
+          max: 10
+          step: 1
+          unit_of_measurement: min
+
+mode: single
+max_exceeded: silent
+
+variables:
+  phone: !input phone
+  spoken_input: !input spoken_text
+  interval: !input interval
+  max_minutes: !input max_minutes
+  phone_name: "{{ device_attr(phone, 'name_by_user') or device_attr(phone, 'name') }}"
+  spoken: "{{ spoken_input if spoken_input | trim else phone_name ~ ' is here' }}"
+  notify_action: "notify.mobile_app_{{ device_attr(phone, 'name') | slugify }}"
+  found_action: "FIND_PHONE_FOUND_{{ phone }}"
+  tag: find_my_phone
+  max_seconds: "{{ (max_minutes * 60) | int }}"
+  rounds: "{{ [((max_minutes * 60) / interval) | round(0, 'ceil') | int, 1] | max }}"
+
+sequence:
+  - alias: Show the "Found it" notification
+    action: "{{ notify_action }}"
+    data:
+      title: Find my phone
+      message: Someone is looking for this phone. Tap "Found it" to stop it talking.
+      data:
+        tag: "{{ tag }}"
+        ttl: 0
+        priority: high
+        importance: high
+        channel: Find my phone
+        notification_icon: mdi:cellphone-sound
+        timeout: "{{ max_seconds }}"
+        actions:
+          - action: "{{ found_action }}"
+            title: Found it
+  - alias: Speak until found or time is up
+    repeat:
+      sequence:
+        - action: "{{ notify_action }}"
+          data:
+            message: TTS
+            data:
+              tts_text: "{{ spoken }}"
+              media_stream: alarm_stream_max
+              ttl: 0
+              priority: high
+        - wait_for_trigger:
+            - trigger: event
+              event_type: mobile_app_notification_action
+              event_data:
+                action: "{{ found_action }}"
+          timeout:
+            seconds: "{{ interval }}"
+          continue_on_timeout: true
+      until:
+        - condition: template
+          value_template: "{{ wait.trigger is not none or repeat.index >= rounds }}"
+  - alias: Clear the notification
+    action: "{{ notify_action }}"
+    data:
+      message: clear_notification
+      data:
+        tag: "{{ tag }}"
