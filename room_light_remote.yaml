@@ -8,12 +8,14 @@ blueprint:
     - **I**: the default light, or the nighttime light between the bedtime hours.
     - **I twice, quickly**: the next light show (Off → Party → Rainbow → Ocean → Fire → Off).
     - **O**: lights off (this also ends a show).
+    - **O twice, quickly**: the reset light (full-brightness white), e.g. to get out of
+      the nighttime light at bedtime.
     - **Hold I / O**: brighter / dimmer until let go (not during a show).
 
 
-    The I button waits the double-press time before acting, to see if a second press
-    follows. Leave the light show selector empty to have I act straight away.
-    O acts straight away; it has no double press, so pressing it twice is harmless.
+    I and O wait the double-press time before acting, to see if a second press
+    follows. Leave the light show selector (for I) or the reset button (for O) empty to
+    have that button act straight away.
 
 
     It listens to the remote's Zigbee2MQTT action topic, so it keeps working if the
@@ -74,9 +76,20 @@ blueprint:
         entity:
           filter:
             - domain: input_select
+    reset_button:
+      name: Reset button (optional)
+      description: >-
+        The Room Light Show's input_button for the reset light (full-brightness
+        white). Pressing O twice presses it, e.g. to get out of the nighttime light at
+        bedtime. Leave empty for no double press on O.
+      default: ""
+      selector:
+        entity:
+          filter:
+            - domain: input_button
     double_press_ms:
       name: Double-press time
-      description: How long I waits for a second press.
+      description: How long I (and O, with a reset button) waits for a second press.
       default: 400
       selector:
         number:
@@ -107,6 +120,7 @@ max_exceeded: silent
 variables:
   light: !input light
   show_select: !input show_select
+  reset_button: !input reset_button
   dim_step: !input dim_step
   min_brightness: !input min_brightness
 
@@ -177,9 +191,31 @@ actions:
           - condition: trigger
             id: "off"
         sequence:
-          - action: light.turn_off
-            target:
-              entity_id: !input light
+          - if:
+              - alias: A reset button is set, so wait for a second press
+                condition: template
+                value_template: "{{ reset_button != '' }}"
+            then:
+              - wait_for_trigger:
+                  - trigger: mqtt
+                    topic: !input action_topic
+                    payload: "off"
+                timeout:
+                  milliseconds: !input double_press_ms
+                continue_on_timeout: true
+          - if:
+              - alias: Pressed twice
+                condition: template
+                value_template: "{{ wait is defined and wait.trigger is not none }}"
+            then:
+              - alias: Reset light (full-brightness white)
+                action: input_button.press
+                target:
+                  entity_id: "{{ reset_button }}"
+            else:
+              - action: light.turn_off
+                target:
+                  entity_id: !input light
 
       - alias: I or O held (not during a show)
         conditions:
