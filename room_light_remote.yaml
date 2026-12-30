@@ -1,0 +1,223 @@
+blueprint:
+  name: Room Light Remote (IKEA RODRET)
+  description: >-
+    An IKEA RODRET (E2201) on/off remote paired with Zigbee2MQTT, working a room
+    set up with the Room Light Show blueprint.
+
+
+    - **I**: the default light, or the nighttime light between the bedtime hours.
+    - **I twice, quickly**: the next light show (Off → Party → Rainbow → Ocean → Fire → Off).
+    - **O**: lights off (this also ends a show).
+    - **Hold I / O**: brighter / dimmer until let go (not during a show).
+
+
+    The I button waits the double-press time before acting, to see if a second press
+    follows. Leave the light show selector empty to have I act straight away.
+    O acts straight away; it has no double press, so pressing it twice is harmless.
+
+
+    It listens to the remote's Zigbee2MQTT action topic, so it keeps working if the
+    remote is re-paired under the same name.
+  domain: automation
+  source_url: https://github.com/coling/homeassistant-blueprints/blob/main/room_light_remote.yaml
+  homeassistant:
+    min_version: "2026.7.0"
+  input:
+    action_topic:
+      name: Remote's action topic
+      description: >-
+        The Zigbee2MQTT topic the remote's button presses arrive on:
+        `<base topic>/<remote's friendly name>/action`,
+        e.g. `zigbee2mqtt/Kid's Light Remote/action`.
+      selector:
+        text:
+    light:
+      name: Lights
+      description: The room's light group (or a single light), for off and dimming.
+      selector:
+        entity:
+          filter:
+            - domain: light
+    default_button:
+      name: Default light button
+      description: The Room Light Show's input_button that puts on the default light.
+      selector:
+        entity:
+          filter:
+            - domain: input_button
+    nighttime_button:
+      name: Nighttime light button
+      description: The Room Light Show's input_button that puts on the nighttime light.
+      selector:
+        entity:
+          filter:
+            - domain: input_button
+    bedtime_start:
+      name: Bedtime from
+      description: From this time, I puts on the nighttime light instead of the default.
+      default: "19:00:00"
+      selector:
+        time:
+    bedtime_end:
+      name: Bedtime until
+      description: From this time, I puts on the default light again.
+      default: "07:00:00"
+      selector:
+        time:
+    show_select:
+      name: Light show selector (optional)
+      description: >-
+        The Room Light Show's input_select. Pressing I twice moves it to the next
+        show. Leave empty for no double press.
+      default: ""
+      selector:
+        entity:
+          filter:
+            - domain: input_select
+    double_press_ms:
+      name: Double-press time
+      description: How long I waits for a second press.
+      default: 400
+      selector:
+        number:
+          min: 200
+          max: 1000
+          step: 50
+          unit_of_measurement: ms
+    dim_step:
+      name: Dimming step
+      description: How much each step of a hold changes the brightness (out of 255).
+      default: 25
+      selector:
+        number:
+          min: 5
+          max: 60
+    min_brightness:
+      name: Dimmest
+      description: Holding O stops at this brightness (out of 255) instead of turning off.
+      default: 3
+      selector:
+        number:
+          min: 1
+          max: 50
+
+mode: single
+max_exceeded: silent
+
+variables:
+  light: !input light
+  show_select: !input show_select
+  dim_step: !input dim_step
+  min_brightness: !input min_brightness
+
+triggers:
+  - trigger: mqtt
+    topic: !input action_topic
+    payload: "on"
+    id: "on"
+  - trigger: mqtt
+    topic: !input action_topic
+    payload: "off"
+    id: "off"
+  - trigger: mqtt
+    topic: !input action_topic
+    payload: brightness_move_up
+    id: up
+  - trigger: mqtt
+    topic: !input action_topic
+    payload: brightness_move_down
+    id: down
+
+actions:
+  - choose:
+      - alias: I pressed
+        conditions:
+          - condition: trigger
+            id: "on"
+        sequence:
+          - if:
+              - alias: A show selector is set, so wait for a second press
+                condition: template
+                value_template: "{{ show_select != '' }}"
+            then:
+              - wait_for_trigger:
+                  - trigger: mqtt
+                    topic: !input action_topic
+                    payload: "on"
+                timeout:
+                  milliseconds: !input double_press_ms
+                continue_on_timeout: true
+          - if:
+              - alias: Pressed twice
+                condition: template
+                value_template: "{{ wait is defined and wait.trigger is not none }}"
+            then:
+              - alias: Next light show
+                action: input_select.select_next
+                target:
+                  entity_id: "{{ show_select }}"
+                data:
+                  cycle: true
+            else:
+              - if:
+                  - condition: time
+                    after: !input bedtime_start
+                    before: !input bedtime_end
+                then:
+                  - action: input_button.press
+                    target:
+                      entity_id: !input nighttime_button
+                else:
+                  - action: input_button.press
+                    target:
+                      entity_id: !input default_button
+
+      - alias: O pressed
+        conditions:
+          - condition: trigger
+            id: "off"
+        sequence:
+          - action: light.turn_off
+            target:
+              entity_id: !input light
+
+      - alias: I or O held (not during a show)
+        conditions:
+          - condition: trigger
+            id: [up, down]
+          - alias: No show running
+            condition: template
+            value_template: "{{ show_select == '' or is_state(show_select, 'Off') }}"
+        sequence:
+          - alias: Step the brightness until let go (at most 30 steps, about 12 s)
+            repeat:
+              count: 30
+              sequence:
+                - variables:
+                    current: >-
+                      {{ state_attr(light, 'brightness') | int(0) if is_state(light, 'on') else 0 }}
+                    target: >-
+                      {{ [current + dim_step, 255] | min if trigger.id == 'up'
+                         else [current - dim_step, min_brightness] | max }}
+                - action: light.turn_on
+                  target:
+                    entity_id: !input light
+                  data:
+                    brightness: "{{ target }}"
+                    transition: 0.4
+                - alias: Until let go (the remote sends brightness_stop)
+                  wait_for_trigger:
+                    - trigger: mqtt
+                      topic: !input action_topic
+                      payload: brightness_stop
+                  timeout:
+                    milliseconds: 400
+                  continue_on_timeout: true
+                - if:
+                    - alias: Let go, or at the brightest / dimmest
+                      condition: template
+                      value_template: >-
+                        {{ wait.trigger is not none
+                           or target | int in [255, min_brightness | int] }}
+                  then:
+                    - stop: Done dimming
